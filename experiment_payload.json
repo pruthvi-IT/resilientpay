@@ -1,0 +1,29 @@
+{
+  "feature": 302774,
+  "name": "Payment Resilience Experience Experiment",
+  "hypothesis": "Persistent recovery and guided reconciliation improve successful payment recovery within five minutes.",
+  "metrics": [
+    {
+      "metric": 385,
+      "expected_direction": "increase"
+    },
+    {
+      "metric": 386,
+      "expected_direction": "decrease"
+    }
+  ],
+  "experiment_rollout": {
+    "enabled": true,
+    "rollout_percentage": 100,
+    "feature_state_value": {
+      "type": "string",
+      "value": "control"
+    },
+    "multivariate_feature_state_values": [
+      {
+        "multivariate_feature_option": 36576,
+        "percentage_allocation": 50
+      }
+    ]
+  }
+}
