@@ -78,17 +78,26 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
     on<ResetPaymentEvent>((event, emit) => emit(PaymentInitial()));
   }
 
+  Future<ResilienceExperimentEvaluation> _evaluateAtRecoveryEntry() {
+    // Developer/demo identities preview without recording measured experiment exposures.
+    if (userSession.isDemoIdentity) {
+      return flagsmithService.previewAssignedVariant(currentUser);
+    }
+    return flagsmithService.evaluateRecoveryExposure(currentUser);
+  }
+
   Future<void> _onInitiatePayment(
     InitiatePaymentEvent event,
     Emitter<PaymentState> emit,
   ) async {
     final idempotencyKey = 'idem_${const Uuid().v4()}';
+    final paymentIntentId = 'intent_${const Uuid().v4()}';
     emit(PaymentProcessing(idempotencyKey: idempotencyKey, amount: event.amount));
 
-    // Pre-create local transaction tracker
     final now = DateTime.now();
     var localTx = PaymentTransaction(
       id: 'pending_tx_${idempotencyKey.substring(5, 15)}',
+      paymentIntentId: paymentIntentId,
       referenceId: 'pending_ref_${idempotencyKey.substring(5, 15)}',
       idempotencyKey: idempotencyKey,
       amount: event.amount,
@@ -103,11 +112,12 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
       final backendTx = await apiClient.initiatePayment(
         amount: event.amount,
         idempotencyKey: idempotencyKey,
+        paymentIntentId: paymentIntentId,
         userId: currentUser.identifier,
+        trafficSource: userSession.trafficSource,
         scenarioOverride: event.scenarioOverride,
       );
 
-      // Successfully received response
       await localStorage.saveTransactionToHistory(backendTx);
       await localStorage.clearUnfinishedTransaction();
 
@@ -116,28 +126,20 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
       } else if (backendTx.state == BackendTransactionState.failed) {
         emit(PaymentFailedState(
           transaction: backendTx,
-          errorDescription: backendTx.errorMessage ?? 'Payment rejected by provider',
+          errorDescription:
+              backendTx.errorMessage ?? 'Payment rejected by provider',
         ));
       } else {
-        // PENDING: uncertain state
-        final experimentEval = await flagsmithService.evaluateResilienceExperiment(currentUser);
-        emit(PaymentUncertainState(
-          transaction: backendTx,
-          isResilientVariant: experimentEval.isResilient,
-          errorDescription: 'Transaction is pending confirmation from card network',
-        ));
-      }
-    } on DioException catch (dioErr) {
-      // Network Fault Encountered (504 response loss, 503 request loss, timeout, disconnection)
-      final experimentEval = await flagsmithService.evaluateResilienceExperiment(currentUser);
-
-      if (dioErr.response?.statusCode == 504 ||
-          dioErr.type == DioExceptionType.connectionTimeout ||
-          dioErr.type == DioExceptionType.receiveTimeout) {
-        // GOLDEN RULE: Never treat timeout as payment failure!
-        localTx = stateMachine.recordNetworkTimeout(localTx);
-        await localStorage.saveUnfinishedTransaction(localTx);
-        await localStorage.saveTransactionToHistory(localTx);
+        // PENDING: participant enters recovery experience -> record exposure now
+        final experimentEval = await _evaluateAtRecoveryEntry();
+        final recoveryTx = backendTx.copyWith(
+          requiresRecovery: true,
+          isEnrolledInExperiment:
+              experimentEval.isEnrolled && !experimentEval.evaluationFailed,
+          exposureRecordedAt: DateTime.now(),
+        );
+        await localStorage.saveUnfinishedTransaction(recoveryTx);
+        await localStorage.saveTransactionToHistory(recoveryTx);
 
         if (experimentEval.isResilient) {
           userSession.markResilientTested();
@@ -146,11 +148,14 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
         }
 
         emit(PaymentUncertainState(
-          transaction: localTx,
+          transaction: recoveryTx,
           isResilientVariant: experimentEval.isResilient,
-          errorDescription: 'Connection timed out while awaiting payment response. Transaction state is uncertain.',
+          errorDescription:
+              'Transaction is pending confirmation from card network',
         ));
-      } else if (dioErr.response?.statusCode == 503) {
+      }
+    } on DioException catch (dioErr) {
+      if (dioErr.response?.statusCode == 503) {
         // Request Loss: dropped before backend
         localTx = stateMachine.transitionTo(
           localTx,
@@ -164,25 +169,46 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
           transaction: localTx,
           errorDescription: 'Network dropped request. Safe to retry.',
         ));
-      } else {
-        // Other unexpected network loss
-        localTx = stateMachine.recordResponseLoss(localTx);
-        await localStorage.saveUnfinishedTransaction(localTx);
-        await localStorage.saveTransactionToHistory(localTx);
-
-        emit(PaymentUncertainState(
-          transaction: localTx,
-          isResilientVariant: experimentEval.isResilient,
-          errorDescription: dioErr.message ?? 'Network connection disrupted during processing',
-        ));
+        return;
       }
-    } catch (e) {
-      localTx = stateMachine.recordNetworkTimeout(localTx);
-      final experimentEval = await flagsmithService.evaluateResilienceExperiment(currentUser);
+
+      // Network timeout / 504 response loss / disconnection -> participant enters recovery!
+      final experimentEval = await _evaluateAtRecoveryEntry();
+      if (dioErr.response?.statusCode == 504 ||
+          dioErr.type == DioExceptionType.connectionTimeout ||
+          dioErr.type == DioExceptionType.receiveTimeout) {
+        localTx = stateMachine.recordNetworkTimeout(localTx);
+      } else {
+        localTx = stateMachine.recordResponseLoss(localTx);
+      }
+
+      localTx = localTx.copyWith(
+        requiresRecovery: true,
+        isEnrolledInExperiment:
+            experimentEval.isEnrolled && !experimentEval.evaluationFailed,
+        exposureRecordedAt: DateTime.now(),
+      );
+      await localStorage.saveUnfinishedTransaction(localTx);
+      await localStorage.saveTransactionToHistory(localTx);
+
+      if (experimentEval.isResilient) {
+        userSession.markResilientTested();
+      } else {
+        userSession.markControlTested();
+      }
+
       emit(PaymentUncertainState(
         transaction: localTx,
         isResilientVariant: experimentEval.isResilient,
-        errorDescription: e.toString(),
+        errorDescription: experimentEval.evaluationFailed
+            ? 'Connection timed out (Flagsmith evaluation unavailable; defaulting safely without enrolling).'
+            : 'Connection timed out while awaiting payment response. Transaction state is uncertain.',
+      ));
+    } catch (e) {
+      await localStorage.clearUnfinishedTransaction();
+      emit(PaymentFailedState(
+        transaction: localTx,
+        errorDescription: 'Unexpected client error: $e',
       ));
     }
   }

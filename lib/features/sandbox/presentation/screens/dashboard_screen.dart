@@ -58,7 +58,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final history = widget.localStorage.getTransactionHistory();
     final unfinished = widget.localStorage.getUnfinishedTransaction();
     final experiment = await widget.flagsmithService
-        .evaluateResilienceExperiment(widget.userSession.currentUser);
+        .previewAssignedVariant(widget.userSession.currentUser);
 
     if (mounted) {
       setState(() {

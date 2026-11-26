@@ -221,3 +221,139 @@ async def test_reconciliation_flow(async_client):
     data = rec_res.json()
     assert data["status"] == "success"
     assert data["is_settled"] is True
+
+
+@pytest.mark.anyio
+async def test_new_idempotency_key_same_intent_blocked(async_client):
+    intent_id = "intent_unique_checkout_99"
+    res1 = await async_client.post(
+        "/api/v1/payments",
+        json={
+            "amount": 60.00,
+            "currency": "USD",
+            "idempotency_key": "idem_first_key_99",
+            "payment_intent_id": intent_id,
+            "user_id": "test_user_intent",
+        },
+        headers={"X-Fault-Scenario": "normal"},
+    )
+    assert res1.status_code == 201
+
+    # Different idempotency_key for the SAME payment_intent_id must be blocked!
+    res2 = await async_client.post(
+        "/api/v1/payments",
+        json={
+            "amount": 60.00,
+            "currency": "USD",
+            "idempotency_key": "idem_second_key_99",
+            "payment_intent_id": intent_id,
+            "user_id": "test_user_intent",
+        },
+        headers={"X-Fault-Scenario": "normal"},
+    )
+    assert res2.status_code == 409
+    assert res2.json()["detail"]["error_code"] == "DUPLICATE_INTENT_BLOCKED"
+
+
+@pytest.mark.anyio
+async def test_concurrent_retries_same_intent_safe(async_client):
+    import asyncio
+
+    # 1. Create a pending payment intent
+    res = await async_client.post(
+        "/api/v1/payments",
+        json={
+            "amount": 75.00,
+            "currency": "USD",
+            "idempotency_key": "idem_concurrent_1",
+            "payment_intent_id": "intent_concurrent_1",
+            "user_id": "test_user_conc",
+        },
+        headers={"X-Fault-Scenario": "provider_pending"},
+    )
+    assert res.status_code == 201
+    tx_id = res.json()["id"]
+
+    # 2. Fire 5 concurrent retry requests on the PENDING intent -> all 5 must be blocked (409)
+    results = await asyncio.gather(
+        *[
+            async_client.post(f"/api/v1/payments/{tx_id}/retry", json={"user_id": "test_user_conc"})
+            for _ in range(5)
+        ]
+    )
+    assert all(r.status_code == 409 for r in results)
+
+    # 3. Fire 5 concurrent initiation requests with different keys on the same intent -> all 409
+    init_results = await asyncio.gather(
+        *[
+            async_client.post(
+                "/api/v1/payments",
+                json={
+                    "amount": 75.00,
+                    "currency": "USD",
+                    "idempotency_key": f"idem_conc_new_{i}",
+                    "payment_intent_id": "intent_concurrent_1",
+                    "user_id": "test_user_conc",
+                },
+                headers={"X-Fault-Scenario": "normal"},
+            )
+            for i in range(5)
+        ]
+    )
+    assert all(r.status_code == 409 for r in init_results)
+
+
+@pytest.mark.anyio
+async def test_retry_allowed_only_after_confirmed_failure(async_client):
+    res = await async_client.post(
+        "/api/v1/payments",
+        json={
+            "amount": 40.00,
+            "currency": "USD",
+            "idempotency_key": "idem_failed_intent_1",
+            "payment_intent_id": "intent_failed_1",
+            "user_id": "test_user_fail",
+        },
+        headers={"X-Fault-Scenario": "provider_failed"},
+    )
+    assert res.status_code == 201
+    assert res.json()["status"] == "failed"
+    tx_id = res.json()["id"]
+
+    # Confirmed FAILED intent CAN be retried and preserves payment_intent_id
+    retry_res = await async_client.post(
+        f"/api/v1/payments/{tx_id}/retry",
+        json={"user_id": "test_user_fail"},
+    )
+    assert retry_res.status_code == 200
+    assert retry_res.json()["status"] == "success"
+    assert retry_res.json()["payment_intent_id"] == "intent_failed_1"
+
+
+@pytest.mark.anyio
+async def test_event_deduplication(async_client):
+    payload = {
+        "event_name": "payment_recovery_completed",
+        "event_key": "dedup_key_abc_123",
+        "user_id": "test_user_evt",
+        "traffic_source": "synthetic",
+    }
+    r1 = await async_client.post("/api/v1/events", json=payload)
+    assert r1.status_code == 201
+    assert r1.json()["status"] == "recorded"
+
+    r2 = await async_client.post("/api/v1/events", json=payload)
+    assert r2.status_code == 201
+    assert r2.json()["status"] == "duplicate_ignored"
+
+
+@pytest.mark.anyio
+async def test_experiment_results_endpoint_never_fabricates(async_client, monkeypatch):
+    monkeypatch.delenv("FLAGSMITH_API_KEY", raising=False)
+    monkeypatch.delenv("FLAGSMITH_ENV_KEY", raising=False)
+    monkeypatch.delenv("FLAGSMITH_EXPERIMENT_ID", raising=False)
+
+    res = await async_client.get("/api/v1/experiments/results")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["flagsmith_results"]["status"] == "unavailable"

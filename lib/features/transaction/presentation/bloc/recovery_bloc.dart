@@ -43,7 +43,10 @@ class RecoverySuccessState extends RecoveryState {
 class RecoveryUnsafeRetryBlockedState extends RecoveryState {
   final PaymentTransaction transaction;
   final String warningMessage;
-  RecoveryUnsafeRetryBlockedState({required this.transaction, required this.warningMessage});
+  RecoveryUnsafeRetryBlockedState({
+    required this.transaction,
+    required this.warningMessage,
+  });
 }
 
 class RecoveryFailedState extends RecoveryState {
@@ -53,11 +56,14 @@ class RecoveryFailedState extends RecoveryState {
 
 // --- Bloc ---
 class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
+  static const Duration attributionWindow = Duration(minutes: 5);
+
   final ApiClient apiClient;
   final FlagsmithService flagsmithService;
   final LocalStorage localStorage;
   final TransactionStateMachine stateMachine;
   final UserSession userSession;
+  final Set<String> _emittedConversionKeys = {};
 
   Identity get currentUser => userSession.currentUser;
 
@@ -72,13 +78,39 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
     on<AttemptRetryEvent>(_onAttemptRetry);
   }
 
+  /// Pure eligibility check for emitting `payment_recovery_completed`:
+  /// 1. Authoritative backend status is SUCCESS
+  /// 2. Original transaction required recovery
+  /// 3. Participant is enrolled in the experiment
+  /// 4. Outcome occurs within the 5-minute attribution window
+  /// 5. Conversion has not already been emitted for this intent/transaction
+  bool isEligibleForConversion({
+    required PaymentTransaction transaction,
+    required BackendTransactionState verifiedState,
+    DateTime? now,
+  }) {
+    if (verifiedState != BackendTransactionState.success) return false;
+    if (!transaction.requiresRecovery) return false;
+    if (!transaction.isEnrolledInExperiment) return false;
+    if (transaction.conversionEmitted) return false;
+
+    final dedupKey = transaction.paymentIntentId ?? transaction.id;
+    if (_emittedConversionKeys.contains(dedupKey)) return false;
+
+    final exposedAt = transaction.exposureRecordedAt;
+    if (exposedAt == null) return false;
+    final currentTime = now ?? DateTime.now();
+    if (currentTime.difference(exposedAt) > attributionWindow) return false;
+
+    return true;
+  }
+
   Future<void> _onReconcile(
     ReconcileTransactionEvent event,
     Emitter<RecoveryState> emit,
   ) async {
     emit(RecoveryLoading('Reconciling transaction with banking provider...'));
     try {
-      // 1. Prioritize idempotencyKey if transaction was saved with a pending placeholder ID
       final lookupKey = event.transaction.idempotencyKey.isNotEmpty
           ? event.transaction.idempotencyKey
           : event.transaction.id;
@@ -86,38 +118,87 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
       final result = await apiClient.reconcilePayment(
         lookupKey,
         userId: currentUser.identifier,
+        trafficSource: userSession.trafficSource,
       );
 
-      final verifiedStateName = result['status'] as String? ?? 'success';
-      final verifiedState = BackendTransactionState.values.byName(verifiedStateName);
+      final verifiedStateName = result['status'] as String? ?? 'unknown';
+      if (!BackendTransactionState.values
+          .any((s) => s.name == verifiedStateName)) {
+        emit(RecoveryFailedState(
+            'Unrecognized authoritative state: $verifiedStateName'));
+        return;
+      }
+      final verifiedState =
+          BackendTransactionState.values.byName(verifiedStateName);
 
-      // Update actual transaction ID from backend response if available
-      final actualId = result['transaction_id'] as String? ?? event.transaction.id;
-      final actualRef = result['reference_id'] as String? ?? event.transaction.referenceId;
-      var updatedTx = event.transaction.copyWith(id: actualId, referenceId: actualRef);
+      final actualId =
+          result['transaction_id'] as String? ?? event.transaction.id;
+      final actualRef =
+          result['reference_id'] as String? ?? event.transaction.referenceId;
+      final actualIntent = result['payment_intent_id'] as String? ??
+          event.transaction.paymentIntentId;
+      final updatedTx = event.transaction.copyWith(
+        id: actualId,
+        referenceId: actualRef,
+        paymentIntentId: actualIntent,
+      );
 
-      // 2. Reconcile in domain state machine
-      final reconciledTx = stateMachine.reconcile(updatedTx, verifiedState);
+      var reconciledTx = stateMachine.reconcile(updatedTx, verifiedState);
+
+      if (verifiedState == BackendTransactionState.failed ||
+          verifiedState == BackendTransactionState.cancelled) {
+        await localStorage.saveTransactionToHistory(reconciledTx);
+        await localStorage.clearUnfinishedTransaction();
+        emit(RecoveryFailedState(
+          'Authoritative bank status is ${verifiedState.name.toUpperCase()}. No recovery conversion emitted.',
+        ));
+        return;
+      }
+
+      if (verifiedState == BackendTransactionState.pending ||
+          verifiedState == BackendTransactionState.processing) {
+        await localStorage.saveTransactionToHistory(reconciledTx);
+        emit(RecoveryFailedState(
+          'Transaction is still ${verifiedState.name.toUpperCase()} at provider. Try reconciling again shortly.',
+        ));
+        return;
+      }
+
+      // Authoritative SUCCESS: check strict conversion eligibility
+      var flushNote = '';
+      if (isEligibleForConversion(
+        transaction: reconciledTx,
+        verifiedState: verifiedState,
+      )) {
+        final dedupKey = reconciledTx.paymentIntentId ?? reconciledTx.id;
+        _emittedConversionKeys.add(dedupKey);
+        reconciledTx = reconciledTx.copyWith(conversionEmitted: true);
+
+        flagsmithService.trackRecoveryCompleted(
+          currentUser,
+          metadata: {
+            'transaction_id': reconciledTx.id,
+            'payment_intent_id': reconciledTx.paymentIntentId,
+            'reference_id': reconciledTx.referenceId,
+            'status': verifiedState.name,
+          },
+        );
+        final flushed = await flagsmithService.flush();
+        if (!flushed) {
+          flushNote =
+              ' (Note: Flagsmith event delivery pending/failed: ${flagsmithService.lastDeliveryError})';
+        }
+      }
+
       await localStorage.saveTransactionToHistory(reconciledTx);
       await localStorage.clearUnfinishedTransaction();
 
-      // 3. Flagsmith Primary Conversion Metric: payment_recovery_completed
-      flagsmithService.trackRecoveryCompleted(
-        currentUser,
-        metadata: {
-          'transaction_id': reconciledTx.id,
-          'reference_id': reconciledTx.referenceId,
-          'status': verifiedState.name,
-        },
-      );
-      await flagsmithService.flush();
-
       emit(RecoverySuccessState(
         transaction: reconciledTx,
-        message: result['message'] as String? ?? 'Transaction successfully reconciled and confirmed.',
+        message:
+            '${result['message'] as String? ?? 'Transaction successfully reconciled and confirmed.'}$flushNote',
       ));
     } catch (e) {
-      // Fallback: If network is still down, check local cache
       emit(RecoveryFailedState('Unable to reach server for reconciliation: $e'));
     }
   }
@@ -130,15 +211,17 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
     try {
       stateMachine.validateSafeRetry(event.transaction);
     } on UnsafeRetryException catch (ex) {
-      // Log Flagsmith Guardrail Metric: unsafe_retry_attempted
-      flagsmithService.trackUnsafeRetryAttempted(
-        currentUser,
-        metadata: {
-          'transaction_id': event.transaction.id,
-          'reason': ex.message,
-        },
-      );
-      await flagsmithService.flush();
+      if (event.transaction.isEnrolledInExperiment) {
+        flagsmithService.trackUnsafeRetryAttempted(
+          currentUser,
+          metadata: {
+            'transaction_id': event.transaction.id,
+            'payment_intent_id': event.transaction.paymentIntentId,
+            'reason': ex.message,
+          },
+        );
+        await flagsmithService.flush();
+      }
 
       emit(RecoveryUnsafeRetryBlockedState(
         transaction: event.transaction,
@@ -150,8 +233,11 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
     emit(RecoveryLoading('Dispatching safe retry...'));
     try {
       final newTx = await apiClient.retryPayment(
-        event.transaction.id,
+        event.transaction.idempotencyKey.isNotEmpty
+            ? event.transaction.idempotencyKey
+            : event.transaction.id,
         userId: currentUser.identifier,
+        trafficSource: userSession.trafficSource,
       );
 
       await localStorage.saveTransactionToHistory(newTx);
@@ -163,18 +249,22 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
       ));
     } on DioException catch (dioErr) {
       if (dioErr.response?.statusCode == 409) {
-        // Backend blocked unsafe retry!
-        flagsmithService.trackUnsafeRetryAttempted(
-          currentUser,
-          metadata: {
-            'transaction_id': event.transaction.id,
-            'reason': 'Backend 409 Conflict',
-          },
-        );
-        await flagsmithService.flush();
+        if (event.transaction.isEnrolledInExperiment) {
+          flagsmithService.trackUnsafeRetryAttempted(
+            currentUser,
+            metadata: {
+              'transaction_id': event.transaction.id,
+              'payment_intent_id': event.transaction.paymentIntentId,
+              'reason': 'Backend 409 Conflict',
+            },
+          );
+          await flagsmithService.flush();
+        }
 
         final detail = dioErr.response?.data['detail'];
-        final msg = detail is Map ? detail['message'] : 'Unsafe retry blocked by server.';
+        final msg = detail is Map
+            ? detail['message']
+            : 'Unsafe retry blocked by server.';
         emit(RecoveryUnsafeRetryBlockedState(
           transaction: event.transaction,
           warningMessage: msg.toString(),

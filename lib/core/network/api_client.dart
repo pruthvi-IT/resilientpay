@@ -56,8 +56,10 @@ class ApiClient {
   Future<PaymentTransaction> initiatePayment({
     required double amount,
     required String idempotencyKey,
+    String? paymentIntentId,
     String currency = 'USD',
     String? userId,
+    String trafficSource = 'human',
     String? scenarioOverride,
   }) async {
     final response = await _dio.post(
@@ -66,7 +68,9 @@ class ApiClient {
         'amount': amount,
         'currency': currency,
         'idempotency_key': idempotencyKey,
+        'payment_intent_id': paymentIntentId,
         'user_id': userId,
+        'traffic_source': trafficSource,
         'scenario_id': scenarioOverride ?? _activeScenario,
       },
     );
@@ -78,20 +82,33 @@ class ApiClient {
     return PaymentTransaction.fromJson(response.data as Map<String, dynamic>);
   }
 
-  Future<Map<String, dynamic>> reconcilePayment(String paymentId, {String? userId}) async {
+  Future<Map<String, dynamic>> reconcilePayment(
+    String paymentId, {
+    String? userId,
+    String trafficSource = 'human',
+  }) async {
     final response = await _dio.post(
       '/api/v1/payments/$paymentId/reconcile',
-      data: {'user_id': userId},
+      data: {'user_id': userId, 'traffic_source': trafficSource},
     );
     return response.data as Map<String, dynamic>;
   }
 
-  Future<PaymentTransaction> retryPayment(String paymentId, {String? userId}) async {
+  Future<PaymentTransaction> retryPayment(
+    String paymentId, {
+    String? userId,
+    String trafficSource = 'human',
+  }) async {
     final response = await _dio.post(
       '/api/v1/payments/$paymentId/retry',
-      data: {'user_id': userId},
+      data: {'user_id': userId, 'traffic_source': trafficSource},
     );
     return PaymentTransaction.fromJson(response.data as Map<String, dynamic>);
+  }
+
+  Future<Map<String, dynamic>> getExperimentResults() async {
+    final response = await _dio.get('/api/v1/experiments/results');
+    return response.data as Map<String, dynamic>;
   }
 
   Future<List<Map<String, dynamic>>> getScenarios() async {

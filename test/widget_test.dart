@@ -16,7 +16,7 @@ class MockFlagsmithService extends FlagsmithService {
   Future<void> initialize({Identity? user}) async {}
 
   @override
-  Future<ResilienceExperimentEvaluation> evaluateResilienceExperiment(
+  Future<ResilienceExperimentEvaluation> previewAssignedVariant(
     Identity user, {
     bool reload = false,
   }) async {
@@ -24,13 +24,15 @@ class MockFlagsmithService extends FlagsmithService {
   }
 
   @override
-  void trackRecoveryCompleted(Identity user, {Map<String, dynamic>? metadata}) {}
+  Future<ResilienceExperimentEvaluation> evaluateRecoveryExposure(
+    Identity user, {
+    bool reload = false,
+  }) async {
+    return ResilienceExperimentEvaluation.control(isEnrolled: true);
+  }
 
   @override
-  void trackUnsafeRetryAttempted(Identity user, {Map<String, dynamic>? metadata}) {}
-
-  @override
-  Future<void> flush() async {}
+  Future<bool> flush() async => true;
 
   @override
   Future<void> dispose() async {}

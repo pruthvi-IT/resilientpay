@@ -22,6 +22,14 @@ class UserSession extends ChangeNotifier {
   Identity get currentUser => _currentUser;
   ThemeMode get themeMode => _themeMode;
 
+  /// Separates developer demo identities from measured human/synthetic participants.
+  bool get isDemoIdentity =>
+      _currentUser.identifier.startsWith('demo_') ||
+      _currentUser.identifier.startsWith('sim_');
+
+  String get trafficSource =>
+      _currentUser.identifier.startsWith('demo_') ? 'demo' : 'human';
+
   bool _testedControl = false;
   bool _testedResilient = false;
   bool _viewedResults = false;

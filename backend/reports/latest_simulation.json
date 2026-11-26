@@ -1,0 +1,64 @@
+{
+  "run_id": "audit_v3",
+  "seed": 2026,
+  "started_at": "2026-11-25T18:08:44.025291+00:00",
+  "completed_at": "2026-11-25T18:09:46.430597+00:00",
+  "total_participants": 100,
+  "emit_to_flagsmith": true,
+  "flagsmith_flush_verified": true,
+  "flagsmith_errors": [],
+  "control": {
+    "assigned": 55,
+    "exposed": 29,
+    "conversions": 5,
+    "recovery_rate": 0.1724,
+    "unsafe_retries": 5,
+    "unsafe_retry_rate": 0.1724,
+    "abandoned": 19,
+    "scenarios": {
+      "response_loss": 14,
+      "provider_pending": 10,
+      "normal": 21,
+      "provider_failed": 5,
+      "request_loss": 5
+    }
+  },
+  "resilient": {
+    "assigned": 45,
+    "exposed": 23,
+    "conversions": 19,
+    "recovery_rate": 0.8261,
+    "unsafe_retries": 0,
+    "unsafe_retry_rate": 0.0,
+    "abandoned": 4,
+    "scenarios": {
+      "normal": 18,
+      "response_loss": 10,
+      "provider_failed": 4,
+      "provider_pending": 8,
+      "request_loss": 5
+    }
+  },
+  "absolute_lift": 0.6537,
+  "config": {
+    "persona_weights": {
+      "cautious": 0.3,
+      "impatient": 0.3,
+      "experienced": 0.25,
+      "disengaged": 0.15
+    },
+    "scenario_weights": {
+      "normal": 0.4,
+      "response_loss": 0.25,
+      "provider_pending": 0.15,
+      "request_loss": 0.1,
+      "provider_failed": 0.1
+    },
+    "behavior_probabilities": {
+      "control_manual_reconcile_prob": 0.35,
+      "control_impatient_retry_prob": 0.85,
+      "resilient_guided_recovery_prob": 0.85,
+      "resilient_disengaged_recovery_prob": 0.45
+    }
+  }
+}

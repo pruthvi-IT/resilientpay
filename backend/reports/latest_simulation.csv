@@ -1,0 +1,3 @@
+run_id,seed,variant,assigned,exposed,conversions,recovery_rate,unsafe_retries,unsafe_retry_rate,abandoned
+audit_v3,2026,control,55,29,5,0.1724,5,0.1724,19
+audit_v3,2026,resilient,45,23,19,0.8261,0,0.0,4
