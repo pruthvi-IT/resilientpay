@@ -79,28 +79,8 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
   }
 
   /// Restores persisted experiment context if the transaction was loaded after an app restart.
-  PaymentTransaction _restoreExperimentContext(PaymentTransaction tx) {
-    if (tx.experimentUserId != null && tx.exposureRecordedAt != null) {
-      return tx;
-    }
-    final key = tx.paymentIntentId ?? tx.id;
-    final ctx = localStorage.getExperimentContext(key) ??
-        localStorage.getExperimentContext(tx.id);
-    if (ctx == null) return tx;
-
-    DateTime? parsedExposedAt = tx.exposureRecordedAt;
-    if (parsedExposedAt == null && ctx['exposure_recorded_at'] is String) {
-      parsedExposedAt =
-          DateTime.tryParse(ctx['exposure_recorded_at'] as String);
-    }
-    return tx.copyWith(
-      isEnrolledInExperiment:
-          tx.isEnrolledInExperiment || (ctx['is_enrolled'] as bool? ?? false),
-      exposureRecordedAt: parsedExposedAt,
-      experimentVariant: tx.experimentVariant ?? ctx['variant'] as String?,
-      experimentUserId: tx.experimentUserId ?? ctx['user_id'] as String?,
-    );
-  }
+  PaymentTransaction _restoreExperimentContext(PaymentTransaction tx) =>
+      localStorage.restoreExperimentContext(tx);
 
   /// Always emits telemetry under the original exposed participant identity
   /// even if the user switched identities or restarted the app.
@@ -215,10 +195,6 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
         verifiedState: verifiedState,
       )) {
         final dedupKey = reconciledTx.paymentIntentId ?? reconciledTx.id;
-        _emittedConversionKeys.add(dedupKey);
-        await localStorage.markConversionEmitted(dedupKey);
-        reconciledTx = reconciledTx.copyWith(conversionEmitted: true);
-
         flagsmithService.trackRecoveryCompleted(
           telemetryIdentity,
           metadata: {
@@ -228,13 +204,17 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
             'status': verifiedState.name,
           },
         );
-        flushNote = ' (Flagsmith conversion queued for delivery';
         final flushed = await flagsmithService.flush();
         if (flushed) {
-          flushNote = '$flushNote; confirmed ingestion.)';
-        } else {
+          _emittedConversionKeys.add(dedupKey);
+          await localStorage.markConversionEmitted(dedupKey);
+          reconciledTx = reconciledTx.copyWith(conversionEmitted: true);
           flushNote =
-              '$flushNote; delivery failed: ${flagsmithService.lastDeliveryError ?? 'unknown error'})';
+              ' (Flagsmith conversion queued and SDK flush succeeded; Cloud warehouse ingestion is asynchronous.)';
+        } else {
+          // Do not mark conversionEmitted so failed deliveries are not silently discarded.
+          flushNote =
+              ' (Flagsmith conversion not confirmed: SDK flush failed (${flagsmithService.lastDeliveryError ?? 'unknown error'}); conversion remains pending retry.)';
         }
       }
 
@@ -277,8 +257,8 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
         );
         final flushed = await flagsmithService.flush();
         telemetryStatus = flushed
-            ? ' [Guardrail event queued and confirmed delivered to Flagsmith]'
-            : ' [Guardrail event queued; delivery failed: ${flagsmithService.lastDeliveryError ?? 'unknown error'}]';
+            ? ' [Guardrail event queued and SDK flush succeeded; Cloud ingestion is asynchronous]'
+            : ' [Guardrail event SDK flush failed: ${flagsmithService.lastDeliveryError ?? 'unknown error'}]';
       }
 
       emit(RecoveryUnsafeRetryBlockedState(

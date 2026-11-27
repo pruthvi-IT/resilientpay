@@ -78,18 +78,24 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
     on<ResetPaymentEvent>((event, emit) => emit(PaymentInitial()));
   }
 
-  Future<ResilienceExperimentEvaluation> _evaluateAtRecoveryEntry() {
+  Future<ResilienceExperimentEvaluation> _evaluateAtRecoveryEntry(
+    Identity evaluatedIdentity, {
+    required bool isDemo,
+  }) {
     // Developer/demo identities preview without recording measured experiment exposures.
-    if (userSession.isDemoIdentity) {
-      return flagsmithService.previewAssignedVariant(currentUser);
+    if (isDemo) {
+      return flagsmithService.previewAssignedVariant(evaluatedIdentity);
     }
-    return flagsmithService.evaluateRecoveryExposure(currentUser);
+    return flagsmithService.evaluateRecoveryExposure(evaluatedIdentity);
   }
 
   Future<void> _onInitiatePayment(
     InitiatePaymentEvent event,
     Emitter<PaymentState> emit,
   ) async {
+    final evaluatedIdentity = currentUser;
+    final evaluatedTrafficSource = userSession.trafficSource;
+    final isDemo = userSession.isDemoIdentity;
     final idempotencyKey = 'idem_${const Uuid().v4()}';
     final paymentIntentId = 'intent_${const Uuid().v4()}';
     emit(PaymentProcessing(idempotencyKey: idempotencyKey, amount: event.amount));
@@ -113,8 +119,8 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
         amount: event.amount,
         idempotencyKey: idempotencyKey,
         paymentIntentId: paymentIntentId,
-        userId: currentUser.identifier,
-        trafficSource: userSession.trafficSource,
+        userId: evaluatedIdentity.identifier,
+        trafficSource: evaluatedTrafficSource,
         scenarioOverride: event.scenarioOverride,
       );
 
@@ -131,11 +137,12 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
         ));
       } else {
         // PENDING: participant enters recovery experience -> record exposure now
-        final experimentEval = await _evaluateAtRecoveryEntry();
+        final experimentEval =
+            await _evaluateAtRecoveryEntry(evaluatedIdentity, isDemo: isDemo);
         final isEnrolled =
             experimentEval.isEnrolled && !experimentEval.evaluationFailed;
         final exposedAt = DateTime.now();
-        final exposedUserId = currentUser.identifier;
+        final exposedUserId = evaluatedIdentity.identifier;
         final recoveryTx = backendTx.copyWith(
           requiresRecovery: true,
           isEnrolledInExperiment: isEnrolled,
@@ -187,7 +194,8 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
       }
 
       // Network timeout / 504 response loss / disconnection -> participant enters recovery!
-      final experimentEval = await _evaluateAtRecoveryEntry();
+      final experimentEval =
+          await _evaluateAtRecoveryEntry(evaluatedIdentity, isDemo: isDemo);
       if (dioErr.response?.statusCode == 504 ||
           dioErr.type == DioExceptionType.connectionTimeout ||
           dioErr.type == DioExceptionType.receiveTimeout) {
@@ -199,7 +207,7 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
       final isEnrolled =
           experimentEval.isEnrolled && !experimentEval.evaluationFailed;
       final exposedAt = DateTime.now();
-      final exposedUserId = currentUser.identifier;
+      final exposedUserId = evaluatedIdentity.identifier;
 
       localTx = localTx.copyWith(
         requiresRecovery: true,

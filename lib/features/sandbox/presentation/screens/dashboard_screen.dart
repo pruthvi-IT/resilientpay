@@ -56,7 +56,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (!mounted) return;
     setState(() => _isLoading = true);
     final history = widget.localStorage.getTransactionHistory();
-    final unfinished = widget.localStorage.getUnfinishedTransaction();
+    final rawUnfinished = widget.localStorage.getUnfinishedTransaction();
+    final unfinished = rawUnfinished != null
+        ? widget.localStorage.restoreExperimentContext(rawUnfinished)
+        : null;
     final experiment = await widget.flagsmithService
         .previewAssignedVariant(widget.userSession.currentUser);
 
@@ -327,10 +330,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
             ),
             onPressed: () {
-              if (_experiment.isResilient) {
-                context.push('/recovery/resilient', extra: tx);
+              final hydratedTx =
+                  widget.localStorage.restoreExperimentContext(tx);
+              final effectiveVariant =
+                  hydratedTx.experimentVariant ?? _experiment.variant;
+              if (effectiveVariant == 'resilient') {
+                context.push('/recovery/resilient', extra: hydratedTx);
               } else {
-                context.push('/recovery/conventional', extra: tx);
+                context.push('/recovery/conventional', extra: hydratedTx);
               }
             },
             child: const Text('Recover'),

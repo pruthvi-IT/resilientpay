@@ -27,7 +27,7 @@ Every requirement, rule, constraint, and acceptance criterion provided in the ha
 | FastAPI & Python | FastAPI backend in `backend/app/main.py` using Python 3.14. | **PASSED** |
 | SQLite and SQLAlchemy | Database schema in `backend/app/models.py` with `Transaction`, `IdempotencyRecord`, and `EventLog`. | **PASSED** |
 | Official Flagsmith Flutter and Python SDKs | `flagsmith: ^6.4.0` in Flutter and `flagsmith==6.3.0` in Python backend. | **PASSED** |
-| pytest and flutter_test | 13/13 backend pytest tests pass; 26/26 Flutter unit/widget tests pass (`flutter analyze`: 0 issues). | **PASSED** |
+| pytest and flutter_test | 13/13 backend pytest tests pass; 28/28 Flutter unit/widget tests pass (`flutter analyze`: 0 issues). | **PASSED** |
 | Windows development environment | All paths, scripts, and commands tested and verified on Windows PowerShell. | **PASSED** |
 | Avoid paid APIs and unnecessary infrastructure | 100% free open-source stack + free Flagsmith Cloud tier. | **PASSED** |
 
@@ -106,7 +106,7 @@ Every requirement, rule, constraint, and acceptance criterion provided in the ha
 | Flagsmith experiment must use real feature flag and metrics, not local random numbers | Flagsmith Cloud feature `302774` and metrics `385`, `386` in running experiment `431`. | **PASSED** |
 | Synthetic simulation must execute actual API workflows | `simulate_traffic.py` makes real HTTP calls to backend and real Flagsmith SDK telemetry calls. | **PASSED** |
 | Zero unresolved flutter analyze errors | `flutter analyze` completed with **0 issues**. | **PASSED** |
-| Both unit and API tests pass | 26/26 Flutter tests pass; 13/13 pytest backend tests pass. | **PASSED** |
+| Both unit and API tests pass | 28/28 Flutter tests pass; 13/13 pytest backend tests pass. | **PASSED** |
 | Comprehensive README with Mermaid diagrams and limitations disclosure | Complete `README.md` and `PROJECT_EXPLAINER_AND_VIDEO_SCRIPT.md`. | **PASSED** |
 
 ---

@@ -85,6 +85,31 @@ class LocalStorage {
     }
   }
 
+  /// Restores persisted experiment context onto [tx] when missing (e.g. after app restart).
+  PaymentTransaction restoreExperimentContext(PaymentTransaction tx) {
+    if (tx.experimentVariant != null &&
+        tx.experimentUserId != null &&
+        tx.exposureRecordedAt != null) {
+      return tx;
+    }
+    final key = tx.paymentIntentId ?? tx.id;
+    final ctx = getExperimentContext(key) ?? getExperimentContext(tx.id);
+    if (ctx == null) return tx;
+
+    DateTime? parsedExposedAt = tx.exposureRecordedAt;
+    if (parsedExposedAt == null && ctx['exposure_recorded_at'] is String) {
+      parsedExposedAt =
+          DateTime.tryParse(ctx['exposure_recorded_at'] as String);
+    }
+    return tx.copyWith(
+      isEnrolledInExperiment:
+          tx.isEnrolledInExperiment || (ctx['is_enrolled'] as bool? ?? false),
+      exposureRecordedAt: parsedExposedAt,
+      experimentVariant: tx.experimentVariant ?? ctx['variant'] as String?,
+      experimentUserId: tx.experimentUserId ?? ctx['user_id'] as String?,
+    );
+  }
+
   Future<void> clearExperimentContext(String intentOrTxKey) =>
       _prefs.remove('$_keyExpContextPrefix$intentOrTxKey');
 

@@ -170,6 +170,7 @@ Recorded on `2026-11-25T18:08:44Z` – `18:09:46Z`, exported to `backend/reports
   - `control`: `21 / 110` (19.1%), `unsafe_retry_attempted`: `10 / 110` (9.1%)
   - `resilient`: `54 / 103` (52.4%), `unsafe_retry_attempted`: `0 / 103` (0.0%)
   - Relative Lift: **+174.6%** (95% CI: `[+57.0%, +292.3%]`), Win Probability: **99.82%**
+- **Verified Automated Checks**: `13/13` backend `pytest` tests, `28/28` Flutter unit/widget tests, `flutter analyze` (`0` issues), and `flutter build web` passing.
 
 ---
 
