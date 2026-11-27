@@ -120,6 +120,7 @@ async def run_simulation(
         "config": cfg,
         "variants_assigned": {"control": 0, "resilient": 0},
         "exposed": {"control": 0, "resilient": 0},
+        "unenrolled_excluded": 0,
         "conversions": {"control": 0, "resilient": 0},
         "unsafe_retries": {"control": 0, "resilient": 0},
         "abandoned": {"control": 0, "resilient": 0},
@@ -127,6 +128,8 @@ async def run_simulation(
         "flagsmith_flush_verified": False,
         "flagsmith_errors": [],
     }
+    emitted_conversion_intents: set[str] = set()
+    attribution_window_seconds = 300
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver", timeout=30.0) as client:
@@ -185,48 +188,62 @@ async def run_simulation(
                 pay_resp = None
                 status_code = 504
 
-            # Normal immediate SUCCESS or terminal FAILED without entering uncertain recovery:
-            # Participant never encounters the recovery experiment -> NO exposure recorded!
-            if status_code in (200, 201):
+            # Normal immediate SUCCESS, terminal FAILED, or 503 request_loss (dropped before bank):
+            # Participant never encounters the uncertain recovery experiment -> NO exposure recorded!
+            if status_code == 503:
+                requires_recovery = False
+            elif status_code in (200, 201):
                 tx_data = pay_resp.json()
                 tx_status = (tx_data.get("status") or "").lower()
                 if tx_status in ("success", "failed"):
                     continue
                 requires_recovery = tx_status in ("pending", "processing")
             else:
-                # 504 response_loss or 503 request_loss -> participant enters recovery!
+                # 504 response_loss / disconnection -> participant enters recovery!
                 requires_recovery = True
 
             if not requires_recovery:
                 continue
 
             # 3. Participant enters eligible recovery experience -> record Flagsmith exposure NOW
+            # Validate enabled state, valid variant key, and in_experiment status.
+            exp_variant = variant
             is_enrolled = True
             if flagsmith is not None:
                 try:
                     exp_flag = flagsmith.get_experiment_flag(EXPERIMENT_FLAG_KEY, identifier=user_id)
-                    if exp_flag is None:
+                    exp_obj = getattr(exp_flag, "experiment", None) if exp_flag is not None else None
+                    raw_variant = (
+                        getattr(exp_flag, "variant", None) or getattr(exp_flag, "value", None) or ""
+                    ).lower()
+                    if (
+                        exp_flag is None
+                        or not getattr(exp_flag, "enabled", False)
+                        or raw_variant not in ("control", "resilient")
+                        or exp_obj is None
+                        or not getattr(exp_obj, "in_experiment", False)
+                    ):
                         is_enrolled = False
+                    else:
+                        exp_variant = raw_variant
                 except Exception as exc:
                     stats["flagsmith_errors"].append(f"{user_id} exposure error: {exc}")
                     is_enrolled = False
 
             if not is_enrolled:
+                stats["unenrolled_excluded"] += 1
                 continue
 
-            stats["exposed"][variant] += 1
+            exposure_recorded_at = datetime.now(timezone.utc)
+            stats["exposed"][exp_variant] += 1
             beh = cfg["behavior_probabilities"]
             converted = False
 
-            if variant == "control":
+            if exp_variant == "control":
                 if persona == "impatient" and rng.random() < beh["control_impatient_retry_prob"]:
                     # Impatient user attempts blind retry with NEW idempotency key on SAME intent
-                    # Backend safety blocks it (409) and logs unsafe_retry_attempted!
-                    stats["unsafe_retries"]["control"] += 1
-                    if flagsmith is not None:
-                        flagsmith.track_event(event=EVENT_UNSAFE_RETRY, identifier=user_id)
-
-                    await client.post(
+                    # Count unsafe_retry_attempted only when backend actually blocks it (409)
+                    retry_resp = await client.post(
                         "/api/v1/payments",
                         json={
                             "amount": amount,
@@ -238,6 +255,10 @@ async def run_simulation(
                             "scenario_id": "normal",
                         },
                     )
+                    if retry_resp.status_code == 409:
+                        stats["unsafe_retries"]["control"] += 1
+                        if flagsmith is not None:
+                            flagsmith.track_event(event=EVENT_UNSAFE_RETRY, identifier=user_id)
                 elif persona in ("cautious", "experienced") and rng.random() < beh["control_manual_reconcile_prob"]:
                     rec_resp = await _perform_recovery(client, intent_id, idempotency_key, amount, user_id, scenario)
                     if rec_resp == "success":
@@ -258,9 +279,14 @@ async def run_simulation(
                 else:
                     stats["abandoned"]["resilient"] += 1
 
-            # 4. Emit conversion ONLY if authoritative backend status is SUCCESS
-            if converted:
-                stats["conversions"][variant] += 1
+            # 4. Emit conversion ONLY if authoritative backend status is SUCCESS,
+            # within 5-minute attribution window, and not already emitted for this intent.
+            within_window = (
+                datetime.now(timezone.utc) - exposure_recorded_at
+            ).total_seconds() <= attribution_window_seconds
+            if converted and within_window and intent_id not in emitted_conversion_intents:
+                emitted_conversion_intents.add(intent_id)
+                stats["conversions"][exp_variant] += 1
                 if flagsmith is not None:
                     flagsmith.track_event(event=EVENT_RECOVERY_COMPLETED, identifier=user_id)
 
@@ -329,6 +355,7 @@ def _build_summary_report(stats: Dict[str, Any]) -> Dict[str, Any]:
         "started_at": stats["started_at"],
         "completed_at": stats["completed_at"],
         "total_participants": stats["total_participants"],
+        "unenrolled_excluded": stats["unenrolled_excluded"],
         "emit_to_flagsmith": stats["emit_to_flagsmith"],
         "flagsmith_flush_verified": stats["flagsmith_flush_verified"],
         "flagsmith_errors": stats["flagsmith_errors"],

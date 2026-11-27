@@ -1,6 +1,6 @@
-# Flagsmith Toggle Wars 2026 (Track 1) — 100% Specification Compliance Audit
+# Flagsmith Toggle Wars 2026 (Track 1) — Specification Compliance Audit
 
-Every single requirement, rule, constraint, and acceptance criterion provided in the hackathon brief was audited line-by-line against the codebase.
+Every requirement, rule, constraint, and acceptance criterion provided in the hackathon brief was audited against the current codebase and verified test outputs.
 
 ---
 
@@ -8,7 +8,7 @@ Every single requirement, rule, constraint, and acceptance criterion provided in
 | Requirement from Brief | Implementation & Proof | Status |
 | :--- | :--- | :---: |
 | Build a working Flutter payment sandbox for Flagsmith Toggle Wars 2026 Track 1 | Complete Flutter app with Android & Web support, Bloc architecture, SharedPreferences persistence. | **PASSED** |
-| Investigate whether persistent, transaction-aware recovery improves recovery under unreliable network conditions vs conventional manual interface | Core hypothesis implemented and proven through live Flagsmith experiment: Resilient variant achieved **46.6%** recovery vs **15.6%** in Control (+198.7% lift). | **PASSED** |
+| Investigate whether persistent, transaction-aware recovery improves recovery under unreliable network conditions vs conventional manual interface | Core hypothesis implemented and evaluated via Flagsmith experiment `#431`: synthetic `audit_v3` (`N=100` assigned, `52` exposed) showed **82.6%** (19/23) recovery in `resilient` vs **17.2%** (5/29) in `control`; Flagsmith Cloud cumulative (`as_of: 2026-11-25T18:16:16Z`) shows **52.4%** (54/103) vs **19.1%** (21/110). | **PASSED** |
 | Simulation only. Never process real money or collect actual bank credentials | Completely simulated sandbox with mock payment generation and virtual wallet balance. No real banking APIs. | **PASSED** |
 
 ---
@@ -27,7 +27,7 @@ Every single requirement, rule, constraint, and acceptance criterion provided in
 | FastAPI & Python | FastAPI backend in `backend/app/main.py` using Python 3.14. | **PASSED** |
 | SQLite and SQLAlchemy | Database schema in `backend/app/models.py` with `Transaction`, `IdempotencyRecord`, and `EventLog`. | **PASSED** |
 | Official Flagsmith Flutter and Python SDKs | `flagsmith: ^6.4.0` in Flutter and `flagsmith==6.3.0` in Python backend. | **PASSED** |
-| pytest and flutter_test | 8/8 backend tests pass; 14/14 Flutter unit/widget tests pass. | **PASSED** |
+| pytest and flutter_test | 13/13 backend pytest tests pass; 26/26 Flutter unit/widget tests pass (`flutter analyze`: 0 issues). | **PASSED** |
 | Windows development environment | All paths, scripts, and commands tested and verified on Windows PowerShell. | **PASSED** |
 | Avoid paid APIs and unnecessary infrastructure | 100% free open-source stack + free Flagsmith Cloud tier. | **PASSED** |
 
@@ -61,8 +61,8 @@ Every single requirement, rule, constraint, and acceptance criterion provided in
 - **Hypothesis**: *"Persistent recovery and guided reconciliation improve successful payment recovery within five minutes."* (**PASSED**)
 - **Primary Conversion**: `payment_recovery_completed` (Metric ID: `385`). (**PASSED**)
 - **Guardrail**: `unsafe_retry_attempted` (Metric ID: `386`). (**PASSED**)
-- **Identities**: Persistent anonymous participant identities (`user_XXXX` and `sim_user_XXXX`). (**PASSED**)
-- **Attribution**: Exposure recorded only when recovery screen renders; conversion recorded only upon verified success. (**PASSED**)
+- **Identities**: Persistent anonymous participant identities (`user_XXXX` and `sim_<run_id>_<seed>_XXXX`); `demo_*` identities are excluded from measured experiment exposures. (**PASSED**)
+- **Attribution**: Exposure recorded only when recovery screen renders (`enabled`, valid variant key, and `in_experiment` validated); conversion recorded only upon verified `SUCCESS` within 5-minute attribution window with persistent deduplication and original exposed identity preservation. (**PASSED**)
 
 ### F. Synthetic Traffic Engine
 - Built in `backend/simulate_traffic.py`. (**PASSED**)
@@ -87,15 +87,13 @@ Every single requirement, rule, constraint, and acceptance criterion provided in
 
 ---
 
-## 5. Flutter Screens (All 8 Implemented)
-1. **Payment sandbox dashboard**: `lib/features/sandbox/presentation/screens/dashboard_screen.dart` (**PASSED**)
-2. **Mock payment initiation**: `lib/features/sandbox/presentation/screens/payment_initiation_screen.dart` (**PASSED**)
-3. **Payment processing**: `lib/features/sandbox/presentation/screens/payment_processing_screen.dart` (**PASSED**)
-4. **Conventional recovery screen**: `lib/features/recovery/presentation/screens/conventional_recovery_screen.dart` (**PASSED**)
-5. **Resilient recovery screen**: `lib/features/recovery/presentation/screens/resilient_recovery_screen.dart` (**PASSED**)
-6. **Transaction status screen**: `lib/features/transaction/presentation/screens/transaction_status_screen.dart` (**PASSED**)
-7. **Transaction history screen**: `lib/features/transaction/presentation/screens/transaction_history_screen.dart` (**PASSED**)
-8. **Experiment results and limitations screen**: `lib/features/experiment/presentation/screens/experiment_results_screen.dart` (**PASSED**)
+## 5. Flutter Screens (Implemented)
+1. **Payment sandbox dashboard (Pay tab)**: `lib/features/sandbox/presentation/screens/dashboard_screen.dart` (**PASSED**)
+2. **Conventional recovery screen**: `lib/features/recovery/presentation/screens/conventional_recovery_screen.dart` (**PASSED**)
+3. **Resilient recovery screen**: `lib/features/recovery/presentation/screens/resilient_recovery_screen.dart` (**PASSED**)
+4. **Transaction status screen**: `lib/features/transaction/presentation/screens/transaction_status_screen.dart` (**PASSED**)
+5. **Transaction history screen (Activity tab)**: `lib/features/transaction/presentation/screens/transaction_history_screen.dart` (**PASSED**)
+6. **Experiment Lab & Results screen (Experiment Lab tab)**: `lib/features/experiment/presentation/screens/experiment_results_screen.dart` (**PASSED**)
 
 ---
 
@@ -108,9 +106,9 @@ Every single requirement, rule, constraint, and acceptance criterion provided in
 | Flagsmith experiment must use real feature flag and metrics, not local random numbers | Flagsmith Cloud feature `302774` and metrics `385`, `386` in running experiment `431`. | **PASSED** |
 | Synthetic simulation must execute actual API workflows | `simulate_traffic.py` makes real HTTP calls to backend and real Flagsmith SDK telemetry calls. | **PASSED** |
 | Zero unresolved flutter analyze errors | `flutter analyze` completed with **0 issues**. | **PASSED** |
-| Both unit and API tests pass | 14/14 flutter tests pass; 8/8 pytest backend tests pass. | **PASSED** |
+| Both unit and API tests pass | 26/26 Flutter tests pass; 13/13 pytest backend tests pass. | **PASSED** |
 | Comprehensive README with Mermaid diagrams and limitations disclosure | Complete `README.md` and `PROJECT_EXPLAINER_AND_VIDEO_SCRIPT.md`. | **PASSED** |
 
 ---
 
-### Final Verdict: **100% COMPLIANT WITH ALL HACKATHON REQUIREMENTS**
+### Final Verdict: **VERIFIED SUBMISSION-READY FOR FLAGSMITH TOGGLE WARS 2026 TRACK 1**

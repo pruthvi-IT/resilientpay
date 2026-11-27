@@ -78,6 +78,44 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
     on<AttemptRetryEvent>(_onAttemptRetry);
   }
 
+  /// Restores persisted experiment context if the transaction was loaded after an app restart.
+  PaymentTransaction _restoreExperimentContext(PaymentTransaction tx) {
+    if (tx.experimentUserId != null && tx.exposureRecordedAt != null) {
+      return tx;
+    }
+    final key = tx.paymentIntentId ?? tx.id;
+    final ctx = localStorage.getExperimentContext(key) ??
+        localStorage.getExperimentContext(tx.id);
+    if (ctx == null) return tx;
+
+    DateTime? parsedExposedAt = tx.exposureRecordedAt;
+    if (parsedExposedAt == null && ctx['exposure_recorded_at'] is String) {
+      parsedExposedAt =
+          DateTime.tryParse(ctx['exposure_recorded_at'] as String);
+    }
+    return tx.copyWith(
+      isEnrolledInExperiment:
+          tx.isEnrolledInExperiment || (ctx['is_enrolled'] as bool? ?? false),
+      exposureRecordedAt: parsedExposedAt,
+      experimentVariant: tx.experimentVariant ?? ctx['variant'] as String?,
+      experimentUserId: tx.experimentUserId ?? ctx['user_id'] as String?,
+    );
+  }
+
+  /// Always emits telemetry under the original exposed participant identity
+  /// even if the user switched identities or restarted the app.
+  Identity _resolveTelemetryIdentity(PaymentTransaction tx) {
+    final originalId = tx.experimentUserId;
+    if (originalId != null && originalId.isNotEmpty) {
+      return Identity(identifier: originalId);
+    }
+    return currentUser;
+  }
+
+  bool _isDemoParticipant(Identity identity) =>
+      identity.identifier.startsWith('demo_') ||
+      identity.identifier.startsWith('sim_');
+
   /// Pure eligibility check for emitting `payment_recovery_completed`:
   /// 1. Authoritative backend status is SUCCESS
   /// 2. Original transaction required recovery
@@ -96,6 +134,7 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
 
     final dedupKey = transaction.paymentIntentId ?? transaction.id;
     if (_emittedConversionKeys.contains(dedupKey)) return false;
+    if (localStorage.hasConversionEmitted(dedupKey)) return false;
 
     final exposedAt = transaction.exposureRecordedAt;
     if (exposedAt == null) return false;
@@ -111,13 +150,15 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
   ) async {
     emit(RecoveryLoading('Reconciling transaction with banking provider...'));
     try {
-      final lookupKey = event.transaction.idempotencyKey.isNotEmpty
-          ? event.transaction.idempotencyKey
-          : event.transaction.id;
+      final hydratedTx = _restoreExperimentContext(event.transaction);
+      final lookupKey = hydratedTx.idempotencyKey.isNotEmpty
+          ? hydratedTx.idempotencyKey
+          : hydratedTx.id;
+      final telemetryIdentity = _resolveTelemetryIdentity(hydratedTx);
 
       final result = await apiClient.reconcilePayment(
         lookupKey,
-        userId: currentUser.identifier,
+        userId: telemetryIdentity.identifier,
         trafficSource: userSession.trafficSource,
       );
 
@@ -132,12 +173,12 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
           BackendTransactionState.values.byName(verifiedStateName);
 
       final actualId =
-          result['transaction_id'] as String? ?? event.transaction.id;
+          result['transaction_id'] as String? ?? hydratedTx.id;
       final actualRef =
-          result['reference_id'] as String? ?? event.transaction.referenceId;
+          result['reference_id'] as String? ?? hydratedTx.referenceId;
       final actualIntent = result['payment_intent_id'] as String? ??
-          event.transaction.paymentIntentId;
-      final updatedTx = event.transaction.copyWith(
+          hydratedTx.paymentIntentId;
+      final updatedTx = hydratedTx.copyWith(
         id: actualId,
         referenceId: actualRef,
         paymentIntentId: actualIntent,
@@ -166,16 +207,20 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
 
       // Authoritative SUCCESS: check strict conversion eligibility
       var flushNote = '';
-      if (isEligibleForConversion(
+      if (_isDemoParticipant(telemetryIdentity)) {
+        flushNote =
+            ' (Demo mode: Flagsmith telemetry excluded from live experiment.)';
+      } else if (isEligibleForConversion(
         transaction: reconciledTx,
         verifiedState: verifiedState,
       )) {
         final dedupKey = reconciledTx.paymentIntentId ?? reconciledTx.id;
         _emittedConversionKeys.add(dedupKey);
+        await localStorage.markConversionEmitted(dedupKey);
         reconciledTx = reconciledTx.copyWith(conversionEmitted: true);
 
         flagsmithService.trackRecoveryCompleted(
-          currentUser,
+          telemetryIdentity,
           metadata: {
             'transaction_id': reconciledTx.id,
             'payment_intent_id': reconciledTx.paymentIntentId,
@@ -183,10 +228,13 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
             'status': verifiedState.name,
           },
         );
+        flushNote = ' (Flagsmith conversion queued for delivery';
         final flushed = await flagsmithService.flush();
-        if (!flushed) {
+        if (flushed) {
+          flushNote = '$flushNote; confirmed ingestion.)';
+        } else {
           flushNote =
-              ' (Note: Flagsmith event delivery pending/failed: ${flagsmithService.lastDeliveryError})';
+              '$flushNote; delivery failed: ${flagsmithService.lastDeliveryError ?? 'unknown error'})';
         }
       }
 
@@ -207,25 +255,35 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
     AttemptRetryEvent event,
     Emitter<RecoveryState> emit,
   ) async {
+    final hydratedTx = _restoreExperimentContext(event.transaction);
+    final telemetryIdentity = _resolveTelemetryIdentity(hydratedTx);
+
     // 1. Client-Side Domain Guardrail Check
     try {
-      stateMachine.validateSafeRetry(event.transaction);
+      stateMachine.validateSafeRetry(hydratedTx);
     } on UnsafeRetryException catch (ex) {
-      if (event.transaction.isEnrolledInExperiment) {
+      var telemetryStatus = '';
+      if (_isDemoParticipant(telemetryIdentity)) {
+        telemetryStatus =
+            ' [Demo mode: guardrail event excluded from live experiment]';
+      } else if (hydratedTx.isEnrolledInExperiment) {
         flagsmithService.trackUnsafeRetryAttempted(
-          currentUser,
+          telemetryIdentity,
           metadata: {
-            'transaction_id': event.transaction.id,
-            'payment_intent_id': event.transaction.paymentIntentId,
+            'transaction_id': hydratedTx.id,
+            'payment_intent_id': hydratedTx.paymentIntentId,
             'reason': ex.message,
           },
         );
-        await flagsmithService.flush();
+        final flushed = await flagsmithService.flush();
+        telemetryStatus = flushed
+            ? ' [Guardrail event queued and confirmed delivered to Flagsmith]'
+            : ' [Guardrail event queued; delivery failed: ${flagsmithService.lastDeliveryError ?? 'unknown error'}]';
       }
 
       emit(RecoveryUnsafeRetryBlockedState(
-        transaction: event.transaction,
-        warningMessage: ex.message,
+        transaction: hydratedTx,
+        warningMessage: '${ex.message}$telemetryStatus',
       ));
       return;
     }
@@ -233,10 +291,10 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
     emit(RecoveryLoading('Dispatching safe retry...'));
     try {
       final newTx = await apiClient.retryPayment(
-        event.transaction.idempotencyKey.isNotEmpty
-            ? event.transaction.idempotencyKey
-            : event.transaction.id,
-        userId: currentUser.identifier,
+        hydratedTx.idempotencyKey.isNotEmpty
+            ? hydratedTx.idempotencyKey
+            : hydratedTx.id,
+        userId: telemetryIdentity.identifier,
         trafficSource: userSession.trafficSource,
       );
 
@@ -249,16 +307,23 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
       ));
     } on DioException catch (dioErr) {
       if (dioErr.response?.statusCode == 409) {
-        if (event.transaction.isEnrolledInExperiment) {
+        var telemetryStatus = '';
+        if (_isDemoParticipant(telemetryIdentity)) {
+          telemetryStatus =
+              ' [Demo mode: guardrail event excluded from live experiment]';
+        } else if (hydratedTx.isEnrolledInExperiment) {
           flagsmithService.trackUnsafeRetryAttempted(
-            currentUser,
+            telemetryIdentity,
             metadata: {
-              'transaction_id': event.transaction.id,
-              'payment_intent_id': event.transaction.paymentIntentId,
+              'transaction_id': hydratedTx.id,
+              'payment_intent_id': hydratedTx.paymentIntentId,
               'reason': 'Backend 409 Conflict',
             },
           );
-          await flagsmithService.flush();
+          final flushed = await flagsmithService.flush();
+          telemetryStatus = flushed
+              ? ' [Guardrail event queued and confirmed delivered to Flagsmith]'
+              : ' [Guardrail event queued; delivery failed: ${flagsmithService.lastDeliveryError ?? 'unknown error'}]';
         }
 
         final detail = dioErr.response?.data['detail'];
@@ -266,8 +331,8 @@ class RecoveryBloc extends Bloc<RecoveryEvent, RecoveryState> {
             ? detail['message']
             : 'Unsafe retry blocked by server.';
         emit(RecoveryUnsafeRetryBlockedState(
-          transaction: event.transaction,
-          warningMessage: msg.toString(),
+          transaction: hydratedTx,
+          warningMessage: '$msg$telemetryStatus',
         ));
       } else {
         emit(RecoveryFailedState('Retry request failed: ${dioErr.message}'));

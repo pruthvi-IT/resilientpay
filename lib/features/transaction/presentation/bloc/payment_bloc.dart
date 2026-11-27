@@ -132,11 +132,25 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
       } else {
         // PENDING: participant enters recovery experience -> record exposure now
         final experimentEval = await _evaluateAtRecoveryEntry();
+        final isEnrolled =
+            experimentEval.isEnrolled && !experimentEval.evaluationFailed;
+        final exposedAt = DateTime.now();
+        final exposedUserId = currentUser.identifier;
         final recoveryTx = backendTx.copyWith(
           requiresRecovery: true,
-          isEnrolledInExperiment:
-              experimentEval.isEnrolled && !experimentEval.evaluationFailed,
-          exposureRecordedAt: DateTime.now(),
+          isEnrolledInExperiment: isEnrolled,
+          exposureRecordedAt: exposedAt,
+          experimentVariant: experimentEval.variant,
+          experimentUserId: exposedUserId,
+        );
+        await localStorage.saveExperimentContext(
+          recoveryTx.paymentIntentId ?? recoveryTx.id,
+          {
+            'variant': experimentEval.variant,
+            'is_enrolled': isEnrolled,
+            'exposure_recorded_at': exposedAt.toIso8601String(),
+            'user_id': exposedUserId,
+          },
         );
         await localStorage.saveUnfinishedTransaction(recoveryTx);
         await localStorage.saveTransactionToHistory(recoveryTx);
@@ -182,11 +196,26 @@ class PaymentBloc extends Bloc<PaymentEvent, PaymentState> {
         localTx = stateMachine.recordResponseLoss(localTx);
       }
 
+      final isEnrolled =
+          experimentEval.isEnrolled && !experimentEval.evaluationFailed;
+      final exposedAt = DateTime.now();
+      final exposedUserId = currentUser.identifier;
+
       localTx = localTx.copyWith(
         requiresRecovery: true,
-        isEnrolledInExperiment:
-            experimentEval.isEnrolled && !experimentEval.evaluationFailed,
-        exposureRecordedAt: DateTime.now(),
+        isEnrolledInExperiment: isEnrolled,
+        exposureRecordedAt: exposedAt,
+        experimentVariant: experimentEval.variant,
+        experimentUserId: exposedUserId,
+      );
+      await localStorage.saveExperimentContext(
+        localTx.paymentIntentId ?? localTx.id,
+        {
+          'variant': experimentEval.variant,
+          'is_enrolled': isEnrolled,
+          'exposure_recorded_at': exposedAt.toIso8601String(),
+          'user_id': exposedUserId,
+        },
       );
       await localStorage.saveUnfinishedTransaction(localTx);
       await localStorage.saveTransactionToHistory(localTx);

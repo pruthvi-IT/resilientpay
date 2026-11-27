@@ -135,13 +135,18 @@ class FlagsmithService {
       final variantValue =
           (flag.value ?? flag.stateValue)?.toString() ?? 'control';
       final variantKey = flag.variant ?? variantValue;
+      final isValidVariant =
+          variantKey == 'control' || variantKey == 'resilient';
       final isResilient =
           variantKey == 'resilient' || variantValue == 'resilient';
+      final isEnrolled = (flag.enabled ?? false) &&
+          isValidVariant &&
+          (flag.experiment?.inExperiment ?? false);
 
       return ResilienceExperimentEvaluation(
         variant: isResilient ? 'resilient' : 'control',
         isResilient: isResilient,
-        isEnrolled: flag.experiment?.inExperiment ?? false,
+        isEnrolled: isEnrolled,
       );
     } catch (e) {
       return ResilienceExperimentEvaluation.unassigned(error: e.toString());

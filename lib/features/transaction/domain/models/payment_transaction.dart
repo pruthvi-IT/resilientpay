@@ -16,6 +16,8 @@ class PaymentTransaction {
   final bool requiresRecovery;
   final bool isEnrolledInExperiment;
   final DateTime? exposureRecordedAt;
+  final String? experimentVariant;
+  final String? experimentUserId;
   final bool conversionEmitted;
   final Map<String, dynamic> metadata;
 
@@ -35,6 +37,8 @@ class PaymentTransaction {
     this.requiresRecovery = false,
     this.isEnrolledInExperiment = false,
     this.exposureRecordedAt,
+    this.experimentVariant,
+    this.experimentUserId,
     this.conversionEmitted = false,
     this.metadata = const {},
   });
@@ -55,6 +59,8 @@ class PaymentTransaction {
     bool? requiresRecovery,
     bool? isEnrolledInExperiment,
     DateTime? exposureRecordedAt,
+    String? experimentVariant,
+    String? experimentUserId,
     bool? conversionEmitted,
     Map<String, dynamic>? metadata,
   }) {
@@ -75,6 +81,8 @@ class PaymentTransaction {
       isEnrolledInExperiment:
           isEnrolledInExperiment ?? this.isEnrolledInExperiment,
       exposureRecordedAt: exposureRecordedAt ?? this.exposureRecordedAt,
+      experimentVariant: experimentVariant ?? this.experimentVariant,
+      experimentUserId: experimentUserId ?? this.experimentUserId,
       conversionEmitted: conversionEmitted ?? this.conversionEmitted,
       metadata: metadata ?? this.metadata,
     );
@@ -97,6 +105,8 @@ class PaymentTransaction {
       'requires_recovery': requiresRecovery,
       'is_enrolled_in_experiment': isEnrolledInExperiment,
       'exposure_recorded_at': exposureRecordedAt?.toIso8601String(),
+      'experiment_variant': experimentVariant,
+      'experiment_user_id': experimentUserId,
       'conversion_emitted': conversionEmitted,
       'metadata': metadata,
     };
@@ -126,6 +136,8 @@ class PaymentTransaction {
       exposureRecordedAt: json['exposure_recorded_at'] != null
           ? DateTime.parse(json['exposure_recorded_at'] as String)
           : null,
+      experimentVariant: json['experiment_variant'] as String?,
+      experimentUserId: json['experiment_user_id'] as String?,
       conversionEmitted: json['conversion_emitted'] as bool? ?? false,
       metadata: (json['metadata'] as Map<String, dynamic>?) ?? const {},
     );

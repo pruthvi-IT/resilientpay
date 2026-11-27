@@ -91,27 +91,28 @@ flowchart TD
    - `FLAGSMITH_API_KEY`: Server-side Master/Admin API key *(optional; used only by backend `/api/v1/experiments/results` proxy—never commit to source control)*
    - `FLAGSMITH_EXPERIMENT_ID`: `431`
 
-### Backend Setup & Startup (Windows PowerShell)
+### Backend Setup & Startup (Windows PowerShell, from repo root)
 ```powershell
-cd backend
-python -m venv .venv
-.\.venv\Scripts\pip install fastapi uvicorn sqlalchemy pydantic pytest httpx flagsmith anyio
+python -m venv backend\.venv
+.\backend\.venv\Scripts\pip install fastapi uvicorn sqlalchemy pydantic pytest httpx flagsmith anyio
 
 # Optional: enable Flagsmith Cloud results proxy in Experiment Lab
 $env:FLAGSMITH_API_KEY="your_master_api_key"
 $env:FLAGSMITH_ENV_KEY="your_environment_key"
 $env:FLAGSMITH_EXPERIMENT_ID="431"
 
-# Start FastAPI server
-.\.venv\Scripts\uvicorn.exe backend.app.main:app --host 127.0.0.1 --port 8000
+# Start FastAPI server (from repository root)
+.\backend\.venv\Scripts\uvicorn.exe backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
 ### Flutter Startup (Windows PowerShell)
 ```powershell
 flutter pub get
-flutter run -d chrome --dart-define=FLAGSMITH_ENV_KEY=your_environment_key
+$env:FLAGSMITH_ENV_KEY="your_environment_key"
+flutter run -d chrome --dart-define=FLAGSMITH_ENV_KEY=$env:FLAGSMITH_ENV_KEY
+
 # Or Android emulator:
-flutter run -d android --dart-define=FLAGSMITH_ENV_KEY=your_environment_key
+flutter run -d android --dart-define=FLAGSMITH_ENV_KEY=$env:FLAGSMITH_ENV_KEY
 ```
 
 ---

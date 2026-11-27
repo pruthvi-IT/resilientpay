@@ -6,6 +6,8 @@ class LocalStorage {
   static const String _keyUnfinishedTx = 'resilientpay_unfinished_tx';
   static const String _keyTxHistory = 'resilientpay_tx_history';
   static const String _keyUserId = 'resilientpay_user_id';
+  static const String _keyExpContextPrefix = 'resilientpay_exp_ctx_';
+  static const String _keyEmittedConversions = 'resilientpay_emitted_conversions';
 
   final SharedPreferences _prefs;
 
@@ -60,6 +62,44 @@ class LocalStorage {
       final map = json.decode(str) as Map<String, dynamic>;
       return PaymentTransaction.fromJson(map);
     }).toList();
+  }
+
+  // --- Experiment Context & Persistent Conversion Deduplication ---
+  Future<void> saveExperimentContext(
+    String intentOrTxKey,
+    Map<String, dynamic> ctx,
+  ) async {
+    await _prefs.setString(
+      '$_keyExpContextPrefix$intentOrTxKey',
+      json.encode(ctx),
+    );
+  }
+
+  Map<String, dynamic>? getExperimentContext(String intentOrTxKey) {
+    final raw = _prefs.getString('$_keyExpContextPrefix$intentOrTxKey');
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return json.decode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> clearExperimentContext(String intentOrTxKey) =>
+      _prefs.remove('$_keyExpContextPrefix$intentOrTxKey');
+
+  bool hasConversionEmitted(String dedupKey) {
+    final list = _prefs.getStringList(_keyEmittedConversions) ?? const [];
+    return list.contains(dedupKey);
+  }
+
+  Future<void> markConversionEmitted(String dedupKey) async {
+    final list =
+        List<String>.from(_prefs.getStringList(_keyEmittedConversions) ?? const []);
+    if (!list.contains(dedupKey)) {
+      list.add(dedupKey);
+      await _prefs.setStringList(_keyEmittedConversions, list);
+    }
   }
 
   Future<void> clearAll() async {

@@ -117,7 +117,7 @@ class ConventionalRecoveryScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 6),
                         const Text(
-                          'Flagsmith Guardrail Metric "unsafe_retry_attempted" was recorded!',
+                          'Guardrail status: see details above (demo mode excludes live telemetry; enrolled sessions report queued/confirmed/failed delivery).',
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFDC2626)),
                         ),
                       ],
@@ -192,8 +192,10 @@ class ConventionalRecoveryScreen extends StatelessWidget {
                   transaction: transaction,
                   variantLabel: 'CONTROL',
                   telemetryNote: state is RecoveryUnsafeRetryBlockedState
-                      ? 'Guardrail fired: unsafe_retry_attempted (duplicate charge prevented!).'
-                      : 'Exposure recorded on control variant. Tapping "Retry Payment Directly" tests the double-charge guardrail.',
+                      ? 'Guardrail triggered: unsafe_retry_attempted (${transaction.isEnrolledInExperiment ? 'enrolled session' : 'demo/unenrolled — excluded from live experiment'}).'
+                      : transaction.isEnrolledInExperiment
+                          ? 'Enrolled exposure on control variant. Tapping "Retry Payment Directly" tests the double-charge guardrail.'
+                          : 'Demo/unenrolled preview on control variant (no live Flagsmith exposure recorded).',
                 ),
               ],
             ),

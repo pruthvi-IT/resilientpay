@@ -125,7 +125,7 @@ class _ExperimentResultsScreenState extends State<ExperimentResultsScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Switched to demo identity "${found.identifier}" (${targetVariant.toUpperCase()})',
+              'Switched to demo identity "${found.identifier}" (${targetVariant.toUpperCase()}) — demo mode: telemetry excluded from experiment',
             ),
           ),
         );

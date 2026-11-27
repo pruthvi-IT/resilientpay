@@ -80,7 +80,9 @@ class BehindTheScenesCard extends StatelessWidget {
             icon: Icons.science_rounded,
             label: 'Flagsmith Telemetry ($variantLabel)',
             value: telemetryNote ??
-                'Exposure recorded on payment_resilience_experience ($variantLabel).',
+                (transaction.isEnrolledInExperiment
+                    ? 'Enrolled exposure on payment_resilience_experience ($variantLabel).'
+                    : 'Demo or unenrolled preview on $variantLabel (excluded from live experiment).'),
             color: isDark ? const Color(0xFF34D399) : const Color(0xFF059669),
           ),
         ],

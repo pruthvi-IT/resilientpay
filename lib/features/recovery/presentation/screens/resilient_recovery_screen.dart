@@ -206,8 +206,9 @@ class ResilientRecoveryScreen extends StatelessWidget {
                 BehindTheScenesCard(
                   transaction: transaction,
                   variantLabel: 'RESILIENT',
-                  telemetryNote:
-                      'Exposure recorded on resilient variant. Reconciling safely emits payment_recovery_completed.',
+                  telemetryNote: transaction.isEnrolledInExperiment
+                      ? 'Enrolled exposure on resilient variant. Reconciling to SUCCESS queues payment_recovery_completed and verifies delivery.'
+                      : 'Demo/unenrolled preview on resilient variant (no live Flagsmith exposure or conversion recorded).',
                 ),
               ],
             ),

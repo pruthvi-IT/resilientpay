@@ -36,7 +36,7 @@ We built an experiment comparing two user experiences during payment uncertainty
    - Persists the unique transaction reference and state machine locally.
    - Shows: *"Payment Authorization Uncertain. Checking with your bank..."*
    - Detects when connection is restored, queries the backend using the same **Idempotency Key**, reconciles the state, and confirms the payment safely.
-   - **Guarantees zero duplicate charges while recovering lost revenue.**
+   - **Enforces backend `payment_intent_id` locking and guided reconciliation to prevent duplicate charges while recovering lost revenue.**
 
 ---
 
@@ -74,12 +74,12 @@ flowchart TD
 ```
 
 ### 1. Flutter Client (`lib/`)
-- **[lib/features/transaction/domain/state_machine/](file:///c:/Users/pruth/flagsmith_demo/lib/features/transaction/domain/state_machine/transaction_state_machine.dart)**: The core financial domain. It enforces that a transaction cannot jump from `UNKNOWN` to `FAILED` without an explicit provider decline.
-- **[lib/features/sandbox/presentation/screens/](file:///c:/Users/pruth/flagsmith_demo/lib/features/sandbox/presentation/screens/)**:
-  - `PaymentInitiationScreen`: Allows choosing amounts and picking **Fault Scenarios** to simulate bad network conditions on demand.
-  - `ConventionalRecoveryScreen`: The Control group screen with the dangerous retry button.
-  - `ResilientRecoveryScreen`: The Resilient group screen with auto-reconciliation and persistent transaction tracking.
-  - `ExperimentResultsScreen`: Live dashboard displaying the experiment comparison.
+- **[lib/features/transaction/domain/state_machine/transaction_state_machine.dart](file:///c:/Users/pruth/flagsmith_demo/lib/features/transaction/domain/state_machine/transaction_state_machine.dart)**: The core financial domain. It enforces that a transaction cannot jump from `UNKNOWN` to `FAILED` without an explicit provider decline.
+- **3-Tab Fintech Shell & Recovery Screens**:
+  - [DashboardScreen](file:///c:/Users/pruth/flagsmith_demo/lib/features/sandbox/presentation/screens/dashboard_screen.dart): Pay tab for initiating mock payments with the selected fault scenario.
+  - [ConventionalRecoveryScreen](file:///c:/Users/pruth/flagsmith_demo/lib/features/recovery/presentation/screens/conventional_recovery_screen.dart): The Control group screen with the manual retry button.
+  - [ResilientRecoveryScreen](file:///c:/Users/pruth/flagsmith_demo/lib/features/recovery/presentation/screens/resilient_recovery_screen.dart): The Resilient group screen with persistent transaction tracking and guided reconciliation.
+  - [ExperimentResultsScreen](file:///c:/Users/pruth/flagsmith_demo/lib/features/experiment/presentation/screens/experiment_results_screen.dart): Experiment Lab displaying Flagsmith Cloud results, synthetic simulation benchmark, demo switcher, and fault simulator.
 
 ### 2. FastAPI Backend (`backend/app/`)
 - **[backend/app/fault_engine.py](file:///c:/Users/pruth/flagsmith_demo/backend/app/fault_engine.py)**: Simulates 7 deterministic failure modes (e.g., `response_loss`, `request_loss`, `delayed`, `provider_pending`).
@@ -92,16 +92,18 @@ flowchart TD
 
 ---
 
-## Part 3: What We Proved With The Simulation
+## Part 3: Observed Simulation & Experiment Results
 
-We built a synthetic traffic engine ([backend/simulate_traffic.py](file:///c:/Users/pruth/flagsmith_demo/backend/simulate_traffic.py)) that simulated **150 real users** across 4 psychological personas (Cautious, Impatient, Experienced, Disengaged).
+We built a reproducible synthetic traffic engine ([backend/simulate_traffic.py](file:///c:/Users/pruth/flagsmith_demo/backend/simulate_traffic.py)) that simulated **100 participants** (`run_id=audit_v3`, `seed=2026`, `52` exposed to recovery) across 4 behavioral personas (Cautious, Impatient, Experienced, Disengaged).
 
-### The Results:
-| Metric | Control (Conventional) | Resilient (Persistent) | What This Means |
+### Verified `audit_v3` Synthetic Results (Exposed Participants):
+| Metric | Control (Conventional) | Resilient (Persistent) | Observed Difference |
 | :--- | :---: | :---: | :--- |
-| **Recovery Rate** | **15.6%** (12/77) | **46.6%** (34/73) | **+198.7% relative lift** in recovered sales revenue! |
-| **Unsafe Retries (Double-Charge Risk)** | **9.1%** (7/77) | **0.0%** (0/73) | **100% elimination** of double-charging customers! |
-| **Abandonment** | **68.8%** | **23.3%** | Customers don't panic and leave when given transparency. |
+| **Recovery Rate (Exposed)** | **17.2%** (5/29) | **82.6%** (19/23) | **+65.4 percentage points** in synthetic recovery |
+| **Unsafe Retry Attempts (`unsafe_retry_attempted`)** | **17.2%** (5/29) | **0.0%** (0/23) | **0 unsafe retry attempts** observed in `resilient` |
+| **Abandonment** | **65.5%** (19/29) | **17.4%** (4/23) | Lower abandonment under guided recovery |
+
+> **Flagsmith Cloud Cumulative (`as_of: 2026-11-25T18:16:16Z`, includes earlier pre-audit runs):** `resilient` `54/103` (`52.4%`) vs `control` `21/110` (`19.1%`), Relative Lift `+174.6%` (`95% CI: [+57.0%, +292.3%]`), Win Probability `99.82%`. Note: synthetic probabilities are configurable assumptions and must be validated with real user traffic before generalizing revenue impact.
 
 ---
 
@@ -127,12 +129,9 @@ Use this script when recording your hackathon demo video. It tells you exactly *
 
 ### Segment 2: Testing the Control Group (0:40 – 1:20)
 **What to show on screen:**
-- In the app, switch to a user assigned to the **Control** variant (or set persona/variant to control).
-- Click **"Make a Payment"**.
-- Select **\$50.00**.
-- Under Fault Scenario Override, select **"Response Loss (504 Timeout after Success)"**.
-- Click **"Authorize Payment"**.
-- The screen shows the [Conventional Recovery Screen](file:///c:/Users/pruth/flagsmith_demo/lib/features/sandbox/presentation/screens/conventional_recovery_screen.dart).
+- Open the **Experiment Lab** tab, tap **Demo Control**, and select **"Response Loss (Split-Brain 504)"** in the Network Fault Simulator.
+- Switch to the **Pay** tab, select **\$50.00**, and tap **Pay Now**.
+- The screen shows the [Conventional Recovery Screen](file:///c:/Users/pruth/flagsmith_demo/lib/features/recovery/presentation/screens/conventional_recovery_screen.dart).
 
 **What you say:**
 > *"Here, our participant is in the **Control** group.
@@ -145,15 +144,12 @@ Use this script when recording your hackathon demo video. It tells you exactly *
 
 ### Segment 3: Testing the Resilient Group (1:20 – 2:05)
 **What to show on screen:**
-- Switch user to the **Resilient** variant (click "Switch User" on dashboard until variant shows `resilient`).
-- Click **"Make a Payment"**.
-- Select **\$100.00** and select **"Response Loss"** again.
-- Click **"Authorize Payment"**.
-- Watch the [Resilient Recovery Screen](file:///c:/Users/pruth/flagsmith_demo/lib/features/sandbox/presentation/screens/resilient_recovery_screen.dart) appear:
-  - It shows an amber warning: *"Authorization Uncertain"*.
-  - It shows the persistent Transaction Reference.
-  - It automatically checks connectivity and clicks **"Reconcile Transaction Status"**.
-  - It transitions smoothly to a green **SUCCESS** checkmark.
+- Open **Experiment Lab**, tap **Demo Resilient**, and keep **"Response Loss (Split-Brain 504)"** selected.
+- Switch to the **Pay** tab, select **\$100.00**, and tap **Pay Now**.
+- Watch the [Resilient Recovery Screen](file:///c:/Users/pruth/flagsmith_demo/lib/features/recovery/presentation/screens/resilient_recovery_screen.dart) appear:
+  - It shows an amber warning: *"Persistent Recovery Active"*.
+  - It shows the persistent Transaction Reference and **"Behind the Scenes: Client vs. Bank"** inspector.
+  - Tap **"Reconcile & Settle Transaction"** — it queries the backend with the original `idempotency_key` and transitions smoothly to green **SUCCESS**.
 
 **What you say:**
 > *"Now, let's switch to a participant in the **Resilient** treatment group and trigger the exact same response loss.
@@ -171,14 +167,14 @@ Use this script when recording your hackathon demo video. It tells you exactly *
 - Show the backend code and test suite passing (`pytest backend/tests/test_api.py`).
 
 **What you say:**
-> *"To rigorously test this at scale, we built a synthetic traffic engine simulating 150 participants across four realistic behavioral personas: Cautious, Impatient, Experienced, and Disengaged.
+> *"To evaluate this systematically, we built a reproducible synthetic traffic engine simulating 100 participants across four behavioral personas: Cautious, Impatient, Experienced, and Disengaged (`audit_v3`, seed `2026`).
 > Flagsmith handled the 50/50 randomized variant assignment and telemetry.
-> The results were dramatic:
-> 1. **Successful Payment Recovery**: The Resilient experience achieved a **46.6% recovery rate**, compared to just **15.6% in Control** — that's a **+198.7% relative lift in recovered revenue**.
-> 2. **Double-Charge Safety**: Control users suffered a **9.1% unsafe retry rate**, while the Resilient group had **exactly 0.0%**. We completely eliminated the double-charge hazard.
-> 3. **Abandonment** dropped from 68% down to 23%.
+> In our verified `audit_v3` run across 52 exposed synthetic participants:
+> 1. **Successful Payment Recovery**: The Resilient experience achieved an **82.6% recovery rate** (19/23), compared to **17.2% in Control** (5/29) — a **+65.4 percentage point** lift in synthetic recovery.
+> 2. **Double-Charge Safety**: Control users triggered **17.2% unsafe retry attempts** (5/29), while the Resilient group had **0 unsafe retry attempts** (0/23), and backend `payment_intent_id` locking blocked duplicate charges in both variants.
+> 3. **Abandonment** dropped from **65.5%** down to **17.4%** under guided recovery.
 > 
-> By uniting Clean Architecture in Flutter, a robust FastAPI idempotency engine, and Flagsmith Experimentation, ResilientPay proves that transaction-aware recovery turns payment failures into confirmed revenue safely.
+> By uniting Clean Architecture in Flutter, a FastAPI idempotency engine, and Flagsmith Experimentation, ResilientPay demonstrates how transaction-aware recovery can improve payment recovery safely.
 > Thank you!"*
 
 ---
